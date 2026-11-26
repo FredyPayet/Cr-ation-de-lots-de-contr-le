@@ -141,16 +141,16 @@ def filtrer_lots(lots: pd.DataFrame, periode: str, debut: date, fin: date) -> pd
 
 
 def tableau_lots(t: pd.DataFrame) -> pd.DataFrame:
-    """Tableau à afficher / exporter : les 4 colonnes demandées, puis des informations utiles."""
+    """Tableau à afficher / exporter : les 5 colonnes affichées (dont l'étape), puis des informations utiles."""
     v = pd.DataFrame({
         "Lot de contrôle": t["lot"],
         "Date de réalisation urgente du lot": pd.to_datetime(t["date_urgente"]).dt.date,
         "CUMAC MWhc TOTAL du lot": t["volume"].astype(float),
         "Nombre d'opérations du lot": t["nb_ops"].astype(int),
+        "Étape de contrôle": t["etape"],                     # colonne Y de l'export
         "Échéance (+ 12 mois)": pd.to_datetime(t["echeance"]).dt.date,
         "Délai de 12 mois": t["statut_delai"],
         "Opérations au délai dépassé": t["ops_hors_delai"].astype(int),
-        "Étape de contrôle": t["etape"],
         "Fiche CEE": t["fiche"],
         "Date réelle d'engagement": pd.to_datetime(t["date_engagement"]).dt.date,
     })

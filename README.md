@@ -182,8 +182,8 @@ coordonnées », « En cours de constitution » et « Lot restitué ».
 - En haut de l'onglet, **une plage de dates par période** (Période 4 et Période 5, bornes
   incluses), saisies une seule fois puis **🔍 Rechercher**. Elles s'appliquent au dépôt des lots
   et aux actions sur les dossiers. Une période sans dates est affichée en entier. Le tableau
-  de chaque période donne le lot, sa date urgente, son volume CUMAC (colonne J, lignes avec date réelle)
-  et son nombre d'opérations. Export Excel avec quelques colonnes en plus.
+  de chaque période donne le lot, sa date urgente, son volume CUMAC (colonne J, lignes avec date réelle),
+  son nombre d'opérations et son étape de contrôle (colonne Y). Export Excel avec quelques colonnes en plus.
 
 **2. Actions sur les dossiers** — regroupement N° dossier + Fiche CEE, opérations abandonnées
 exclues. Les plages du haut de l'onglet s'appliquent aussi ici : un dossier est retenu si l'un de

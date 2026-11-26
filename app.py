@@ -858,7 +858,7 @@ with onglet_ecartes:
                                 f"{fr(trouves['nb_ops'].sum())} opérations, "
                                 f"{fr(round(trouves['volume'].sum()))} MWhc cumac")
                     vue = depot.tableau_lots(trouves)
-                    st.dataframe(vue.iloc[:, :4], hide_index=True, width="stretch",
+                    st.dataframe(vue.iloc[:, :5], hide_index=True, width="stretch",
                                  height=min(38 * (len(vue) + 1), 420), column_config=colonnes_dates)
                     depasses = int((trouves["statut_delai"] == depot.DELAI_DEPASSE).sum())
                     if depasses:
@@ -868,7 +868,7 @@ with onglet_ecartes:
                         f"⬇️ Exporter ces {fr(len(trouves))} lots (Excel)", key=f"export_{cle_p}",
                         data=exports.excel_tableau({periode: vue}), mime=XLSX,
                         file_name=f"Depot_{cle_p}_{suffixe(periode)}.xlsx",
-                        help="Les 4 colonnes affichées, plus l'échéance, l'étape, la fiche CEE et la date "
+                        help="Les 5 colonnes affichées, plus l'échéance, la fiche CEE et la date "
                              "d'engagement de chaque lot.")
             st.caption("Volume : somme de la colonne J « CUMAC MWhc TOTAL » des opérations du lot qui ont une "
                        "date réelle de réalisation. Nombre d'opérations : toutes les lignes du lot.")
