@@ -41,6 +41,10 @@ try:
 except ImportError:
     depot = None
 try:
+    import comparaison
+except ImportError:
+    comparaison = None
+try:
     import planning_pdf
 except ImportError:      # fichier absent, ou matplotlib / reportlab non installés
     planning_pdf = None
@@ -111,7 +115,7 @@ def periode_flux(ligne: dict) -> tuple[str, str]:
 def _empreinte() -> str:
     """Empreinte des fichiers de calcul : change à chaque mise à jour, ce qui force le recalcul
     des résultats gardés en mémoire (sinon d'anciens résultats seraient réutilisés)."""
-    modules = (regles, exports, stockage, planning, depot, messagerie)
+    modules = (regles, exports, stockage, planning, depot, messagerie, comparaison)
     return hashlib.md5(b"".join(open(m.__file__, "rb").read() for m in modules
                                 if m is not None)).hexdigest()[:10]
 
@@ -139,7 +143,8 @@ if _fichiers_anciens():
     # Après une mise à jour sur GitHub, le serveur garde parfois les anciens fichiers en mémoire :
     # on les relit une fois depuis le disque avant de conclure qu'ils sont anciens.
     import importlib
-    for _module in (regles, exports, stockage, messagerie, planning, rapport_pdf, planning_pdf, depot):
+    for _module in (regles, exports, stockage, messagerie, planning, rapport_pdf, planning_pdf, depot,
+                    comparaison):
         if _module is not None:
             try:
                 importlib.reload(_module)
@@ -153,14 +158,15 @@ if _fichiers_anciens():
     st.error("⚠️ Mise à jour incomplète. Fichier(s) encore à l'ancienne version sur GitHub : "
              + ", ".join(_fichiers_anciens()) + ". "
              "Remplacez tous les fichiers de l'application (app.py, regles.py, exports.py, "
-             "stockage.py, messagerie.py, rapport_pdf.py, planning.py, planning_pdf.py, depot.py) par ceux de la "
+             "stockage.py, messagerie.py, rapport_pdf.py, planning.py, planning_pdf.py, depot.py, comparaison.py) "
+             "par ceux de la "
              "dernière version. S'ils sont déjà à jour sur GitHub, redémarrez l'application : "
              "« Manage app » en bas à droite, puis ⋮ → « Reboot app ».")
     st.stop()
 
 
 # max_entries : limite la mémoire utilisée (Streamlit Cloud gratuit ≈ 1 Go)
-@st.cache_data(show_spinner="Lecture du fichier Excel… (quelques secondes pour un gros export)", max_entries=2)
+@st.cache_data(show_spinner="Lecture du fichier Excel… (quelques secondes pour un gros export)", max_entries=3)
 def charger_export(contenu: bytes, version: str = VERSION_CODE) -> pd.DataFrame:
     return regles.lire_export(io.BytesIO(contenu))
 
@@ -1487,6 +1493,110 @@ with onglet_historique:
     else:
         st.warning("Archive temporaire : elle peut être effacée au redémarrage de l'application. "
                    "Configurez le Google Sheet (README.md) ou téléchargez l'archive après chaque archivage.")
+
+    # ---------------- Comparaison avec l'export de la semaine précédente ----------------
+    st.markdown("#### Comparaison de deux exports")
+    if comparaison is None:
+        st.error("⚠️ Le fichier « comparaison.py » est absent. Déposez-le sur GitHub avec les autres fichiers, "
+                 "puis redémarrez l'application.")
+    elif df is None:
+        st.info("Chargez l'export de la semaine (panneau de gauche), puis déposez ici l'export de la semaine "
+                "précédente pour voir les lots passés en demande de coordonnées et les lots traités.")
+    else:
+        st.markdown("Déposez l'**export de la semaine précédente**. Il est comparé à l'export chargé dans le "
+                    "panneau de gauche : un lot compte s'il était à l'étape la semaine précédente et qu'il n'y "
+                    "est plus la semaine suivante (même s'il a disparu de l'export).")
+        fichier_avant = st.file_uploader("Export de la semaine précédente (.xlsx)", type=["xlsx"],
+                                         key="export_comparaison",
+                                         help="Fichier « Export_Controle_lots_de_travaux_BS_AAAA-MM-JJ.xlsx » "
+                                              "d'une autre semaine, sans le modifier.")
+        if fichier_avant is not None:
+            try:
+                df_autre = charger_export(fichier_avant.getvalue(), VERSION_CODE)
+            except regles.ErreurFichier as e:
+                df_autre = None
+                st.error(f"Ce fichier n'a pas pu être lu : {e}")
+            date_autre = regles.date_export_depuis_nom(fichier_avant.name)
+            if df_autre is not None and date_autre is None:
+                date_autre = st.date_input("Date de cet export (introuvable dans le nom du fichier)",
+                                           value=None, format="DD/MM/YYYY", key="date_export_comparaison")
+                if date_autre is None:
+                    st.info("Indiquez la date de cet export pour lancer la comparaison.")
+            if df_autre is not None and date_autre is not None:
+                if date_autre == date_export:
+                    st.error(f"Les deux exports sont du {date_fr(date_export)}. Déposez l'export d'une autre "
+                             "semaine.")
+                else:
+                    # Le plus ancien est la semaine précédente, quel que soit l'ordre de dépôt
+                    if date_autre < date_export:
+                        df_avant, d_avant, df_apres, d_apres = df_autre, date_autre, df, date_export
+                    else:
+                        df_avant, d_avant, df_apres, d_apres = df, date_export, df_autre, date_autre
+                        st.info(f"ℹ️ L'export déposé ({date_fr(date_autre)}) est plus récent que celui du "
+                                f"panneau de gauche : c'est lui qui est pris comme semaine suivante.")
+                    st.markdown(f"**Semaine précédente : export du {date_fr(d_avant)}** → "
+                                f"**semaine suivante : export du {date_fr(d_apres)}**")
+
+                    synthese_c = comparaison.resume(df_avant, df_apres)
+                    cartes = st.columns(2)
+                    for carte, (cle, etape_c, libelle) in zip(cartes, comparaison.INDICATEURS):
+                        sortis, ops, total = synthese_c[cle]
+                        carte.metric(libelle, fr(sortis), border=True,
+                                     help=f"Lots « {etape_c} » à l'export du {date_fr(d_avant)} qui ne le sont "
+                                          f"plus à l'export du {date_fr(d_apres)}.")
+                        carte.caption(f"sur {fr(total)} lots « {etape_c} » la semaine précédente · "
+                                      f"{fr(ops)} opérations")
+
+                    # Détail : étape au choix (les deux indicateurs d'abord)
+                    etapes_c = comparaison.etapes_presentes(df_avant)
+                    noms_ind = {e: l for _, e, l in comparaison.INDICATEURS}
+                    etape_choisie = st.selectbox(
+                        "Étape de contrôle à comparer (colonne Y)", etapes_c, key="etape_comparaison",
+                        index=etapes_c.index(regles.ETAPE_CONSTITUTION) if regles.ETAPE_CONSTITUTION in etapes_c else 0,
+                        format_func=lambda e: f"{e} — {noms_ind[e]}" if e in noms_ind else e)
+                    t_c = comparaison.comparer(df_avant, df_apres, etape_choisie)
+                    if t_c.empty:
+                        st.info(f"Aucun lot à l'étape « {etape_choisie} » dans l'export du {date_fr(d_avant)}.")
+                    else:
+                        sortis_c = t_c[t_c["statut"] == comparaison.SORTI]
+                        absents = int((sortis_c["etape_apres"] == comparaison.ABSENT).sum())
+                        entrants = comparaison.nouveaux_lots(df_avant, df_apres, etape_choisie)
+                        st.markdown(
+                            f"**{fr(len(sortis_c))}** lots sortis de « {etape_choisie} » "
+                            f"({fr(sortis_c['nb_ops_avant'].sum())} opérations), dont {fr(absents)} absent(s) de "
+                            f"l'export du {date_fr(d_apres)} · **{fr(len(t_c) - len(sortis_c))}** toujours à "
+                            f"l'étape · **{fr(entrants)}** nouveaux lots arrivés à l'étape.")
+                        # Où sont allés les lots sortis
+                        if len(sortis_c):
+                            destination = sortis_c["etape_apres"].value_counts()
+                            fig = go.Figure(go.Bar(
+                                x=destination.values, y=destination.index, orientation="h",
+                                marker_color=COULEURS["apres"], text=destination.values, textposition="auto",
+                                hovertemplate="%{y} : %{x} lot(s)<extra></extra>"))
+                            fig.update_layout(height=60 + 42 * len(destination), margin=dict(l=0, r=0, t=30, b=0),
+                                              font=dict(size=14), plot_bgcolor="white",
+                                              title=dict(text="Étape des lots sortis, la semaine suivante",
+                                                         font=dict(size=14)),
+                                              xaxis=dict(title="Nombre de lots", gridcolor="#E5E9F0",
+                                                         tickformat="d", rangemode="tozero",
+                                                         dtick=1 if destination.max() <= 10 else None),
+                                              yaxis=dict(autorange="reversed"))
+                            st.plotly_chart(fig, width="stretch")
+                        voir = st.radio("Lots à afficher", ["Sortis de l'étape", "Toujours à l'étape", "Tous"],
+                                        horizontal=True, key="filtre_comparaison")
+                        vue_c = (t_c if voir == "Tous" else
+                                 t_c[t_c["statut"] == (comparaison.SORTI if voir.startswith("Sortis")
+                                                       else comparaison.RESTE)])
+                        vue_c = comparaison.tableau(vue_c, etape_choisie)
+                        st.dataframe(vue_c, hide_index=True, width="stretch",
+                                     height=min(38 * (len(vue_c) + 1), 420))
+                        st.download_button(
+                            f"⬇️ Exporter ces {fr(len(vue_c))} lots (Excel)", key="export_comparaison_xlsx",
+                            data=exports.excel_tableau({"Comparaison": vue_c}),
+                            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                            file_name=f"Comparaison_{regles.normaliser(etape_choisie).replace(' ', '_')}_"
+                                      f"{d_avant:%Y-%m-%d}_au_{d_apres:%Y-%m-%d}.xlsx")
+    st.divider()
 
     if synthese_h.empty:
         st.info("Aucune archive pour le moment. Après avoir créé vos lots, cliquez sur "

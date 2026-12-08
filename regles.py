@@ -714,8 +714,11 @@ def calculer(df: pd.DataFrame, p: Parametres, ajouts_retenus: pd.DataFrame | Non
 
     # Les dossiers ajoutés aux lots existants ne sont plus disponibles (partie 2 et 3)
     cles_ajout = set(zip(ajouts["dossier"], ajouts["fiche"]))
-    restants = groupes[[(d, f) not in cles_ajout
-                        for d, f in zip(groupes["dossier"], groupes["fiche"])]].copy()
+    # Masque indexé (et non une simple liste) : une liste vide serait prise pour une sélection
+    # de colonnes par pandas 3 et ferait disparaître toutes les colonnes.
+    garder = pd.Series([(d, f) not in cles_ajout for d, f in zip(groupes["dossier"], groupes["fiche"])],
+                       index=groupes.index, dtype=bool)
+    restants = groupes.loc[garder].copy()
 
     # Un ajout à un lot existant fixe aussi le bureau des autres fiches du dossier
     for d, b in zip(ajouts["dossier"], ajouts["bureau"]):
@@ -1162,8 +1165,8 @@ def resume_archive(df: pd.DataFrame, res: dict, date_export: date,
         set(zip(res["affectations"]["dossier"], res["affectations"]["fiche"]))
     groupes_ok = set(zip(res["groupes"]["dossier"], res["groupes"]["fiche"]))
     ops = candidats(df)
-    ops = ops[[(d, f) in integres and (d, f) in groupes_ok
-               for d, f in zip(ops["dossier"], ops["fiche"])]]
+    ops = ops.loc[pd.Series([(d, f) in integres and (d, f) in groupes_ok
+                             for d, f in zip(ops["dossier"], ops["fiche"])], index=ops.index, dtype=bool)]
     ops = ops[ops["date_realisation"].notna() & (ops["abandon"].map(normaliser) != "oui")]
 
     synthese = {

@@ -13,6 +13,7 @@ aux bureaux de contrôle, et qui archive les résultats de chaque export.
 | `exports.py` | Fichiers Excel téléchargés (un fichier par fiche CEE, un onglet par lot) |
 | `stockage.py` | Archive et réglages (Google Sheet ou dossier local), lecture de la liste des clients |
 | `rapport_pdf.py` | Rapport PDF hebdomadaire (schéma du flux, indicateurs, graphiques) |
+| `comparaison.py` | Comparaison de deux exports : lots sortis d'une étape d'une semaine à l'autre |
 | `depot.py` | Dépôt des lots (Période 4 / 5) et actions à mener sur les dossiers |
 | `planning.py` | Charge de travail de la semaine : priorités des lots, relances |
 | `planning_pdf.py` | PDF « Planning de la semaine », joint au mail en second document |
@@ -202,6 +203,26 @@ pour choisir le critère, export Excel de chaque liste ou de toutes :
 
 **3. Opérations écartées** — uniquement les motifs « Moins de 2 mois avant la fin du délai de
 contrôle » et « Statut AH « Sans objet » sur le dossier ».
+
+## Onglet « 📈 Historique » : comparaison de deux exports
+
+En haut de l'onglet, déposez l'**export de la semaine précédente** : il est comparé à l'export
+chargé dans le panneau de gauche. Le plus ancien des deux est toujours pris comme « semaine
+précédente », quel que soit l'ordre de dépôt (la date est lue dans le nom du fichier).
+
+Un lot (colonne V) est « à une étape » (colonne Y) si au moins une de ses lignes est à cette
+étape. Un lot **sorti de l'étape** y était la semaine précédente et n'y est plus la semaine
+suivante, y compris s'il a disparu de l'export.
+
+| Indicateur | Règle |
+|---|---|
+| Lots passés en demande de coordonnées | lots sortis de « En cours de constitution » |
+| Lots traités | lots sortis de « Lot restitué » |
+
+Un menu permet de faire la même comparaison pour les autres étapes. Pour l'étape choisie :
+nombre de lots sortis (et d'opérations), dont absents de l'export, lots toujours à l'étape,
+nouveaux lots arrivés à l'étape, graphique de l'étape où sont allés les lots sortis, liste des
+lots et export Excel.
 
 ## Onglet « 🗓️ Planning » (charge de travail de la semaine)
 
