@@ -2,9 +2,16 @@
 stockage.py — Archive, réglages et liste des clients
 ====================================================
 
-Deux façons d'enregistrer l'archive et les réglages :
+Trois façons d'enregistrer l'archive et les réglages (la première configurée est utilisée) :
 
-    1. GOOGLE SHEET (recommandé, permanent)
+    0. SUPABASE (base de données, permanent)
+       Activé automatiquement quand les « secrets » Streamlit contiennent la section
+       [supabase] (adresse du projet + clé secrète). Une table par onglet ci-dessous
+       (archive_synthese, archive_detail, archive_etapes, archive_bureaux, archive_planning),
+       plus « parametres » et « clients_specifiques ». Chaque ligne garde ses indicateurs dans
+       une colonne JSON « donnees ». Pas d'onglet « Graphiques » : ils sont dans l'application.
+
+    1. GOOGLE SHEET (permanent)
        Activé automatiquement quand les « secrets » Streamlit contiennent un compte de
        service Google et le lien du Google Sheet (voir README.md). Onglets créés :
          - « Archives données exports » : une ligne par export archivé (date, semaine de
@@ -20,7 +27,8 @@ Deux façons d'enregistrer l'archive et les réglages :
        ⚠️ Sur Streamlit Cloud, ce dossier est vidé à chaque redémarrage.
 
 Organisation : 1. Description des tables  2. Stockage local  3. Stockage Google Sheet
-               4. Fonctions utilisées par l'application  5. Liste des clients spécifiques
+               3 bis. Stockage Supabase  4. Fonctions utilisées par l'application
+               5. Liste des clients spécifiques
 """
 from __future__ import annotations
 
@@ -591,10 +599,185 @@ class StockageGoogle:
 
 
 # ============================================================================
+# 3 bis. STOCKAGE SUPABASE (API REST du projet, clé secrète)
+# ============================================================================
+
+# Table Supabase de chaque table de l'archive
+TABLES_SUPABASE = {"synthese": "archive_synthese", "detail": "archive_detail",
+                   "etapes": "archive_etapes", "bureaux": "archive_bureaux",
+                   "planning": "archive_planning"}
+TABLES_UNE_LIGNE_PAR_DATE = {"synthese", "planning"}   # clé primaire = date_export
+TAILLE_PAGE = 1000                                       # lignes lues par requête
+
+
+class ErreurSupabase(Exception):
+    """Erreur lisible par l'utilisateur."""
+
+
+def _valeur_json(v):
+    """Valeur d'un tableau pandas -> valeur JSON (vides -> null, nombres numpy -> nombres)."""
+    if v is None:
+        return None
+    if isinstance(v, str):
+        return v
+    try:
+        if pd.isna(v):
+            return None
+    except (TypeError, ValueError):
+        pass
+    if isinstance(v, pd.Timestamp):
+        return v.isoformat()
+    if hasattr(v, "item"):
+        v = v.item()
+    if isinstance(v, float) and v.is_integer():
+        return int(v)
+    return v
+
+
+class StockageSupabase:
+    mode = "supabase"
+
+    def __init__(self, url: str, cle: str, session=None):
+        import requests  # installé avec Streamlit
+        self._requests = requests
+        self.adresse = (url or "").strip().rstrip("/")
+        cle = (cle or "").strip()
+        m = re.match(r"^https://([a-z0-9]+)\.supabase\.co$", self.adresse)
+        if not m:
+            raise ErreurSupabase("L'adresse du projet Supabase n'est pas valide. Dans les secrets "
+                                 "Streamlit, [supabase] url doit ressembler à "
+                                 "« https://xxxx.supabase.co ».")
+        if not cle:
+            raise ErreurSupabase("La clé secrète Supabase est vide. Collez-la dans les secrets "
+                                 "Streamlit : [supabase] cle_secrete = \"sb_secret_…\".")
+        self.reference = m.group(1)
+        # Lien affiché dans l'application : l'éditeur de tables du projet
+        self.url = f"https://supabase.com/dashboard/project/{self.reference}/editor"
+        self.email = ""
+        self._session = session or requests.Session()
+        self._entetes = {"apikey": cle, "Content-Type": "application/json"}
+        self.lire("synthese")   # vérifie tout de suite la connexion et la clé
+
+    # --- outils -------------------------------------------------------------
+    def _requete(self, methode: str, table: str, params: dict | None = None, corps=None,
+                 entetes: dict | None = None):
+        try:
+            r = self._session.request(methode, f"{self.adresse}/rest/v1/{table}", params=params,
+                                      json=corps, headers={**self._entetes, **(entetes or {})},
+                                      timeout=30)
+        except self._requests.exceptions.RequestException as e:
+            raise ErreurSupabase(
+                "Supabase ne répond pas. Si le projet est en pause (plan gratuit, après une "
+                "semaine sans activité), ouvrez-le sur supabase.com : il redémarre en quelques "
+                f"minutes. Réessayez ensuite. (Détail : {e})") from e
+        if r.status_code in (401, 403):
+            raise ErreurSupabase(
+                "Supabase refuse la clé. Vérifiez [supabase] cle_secrete dans les secrets Streamlit : "
+                "il faut la clé SECRÈTE (elle commence par « sb_secret_ »), pas la clé publique. "
+                f"(Détail : {r.status_code} {r.text[:200]})")
+        if r.status_code == 404:
+            raise ErreurSupabase(
+                f"La table « {table} » est introuvable dans Supabase : les tables n'ont pas été "
+                f"créées dans ce projet (voir README.md). (Détail : {r.text[:200]})")
+        if r.status_code >= 400:
+            raise ErreurSupabase(f"Supabase a renvoyé une erreur {r.status_code} : {r.text[:300]}")
+        return r.json() if r.content else None
+
+    def _tout_lire(self, table: str, params: dict) -> list:
+        """Lit toutes les lignes, par pages de 1 000 (limite de l'API Supabase)."""
+        lignes, debut = [], 0
+        while True:
+            page = self._requete("GET", table, {**params, "limit": TAILLE_PAGE, "offset": debut}) or []
+            lignes += page
+            if len(page) < TAILLE_PAGE:
+                return lignes
+            debut += TAILLE_PAGE
+
+    @staticmethod
+    def _ligne_json(ligne: dict) -> dict:
+        return {k: _valeur_json(v) for k, v in ligne.items()}
+
+    # --- archive ------------------------------------------------------------
+    def lire(self, table: str) -> pd.DataFrame:
+        ordre = "date_export.asc" if table in TABLES_UNE_LIGNE_PAR_DATE else "date_export.asc,id.asc"
+        lignes = self._tout_lire(TABLES_SUPABASE[table], {"select": "donnees", "order": ordre})
+        if not lignes:
+            return _table_vide(table)
+        return _vers_interne(pd.DataFrame([l["donnees"] for l in lignes]).astype(object), table)
+
+    def ajouter(self, table: str, lignes: pd.DataFrame) -> None:
+        propres = _vers_interne(lignes.astype(object), table)
+        if propres.empty:
+            return
+        corps = []
+        for ligne in propres.to_dict("records"):
+            donnees = self._ligne_json(ligne)
+            enregistrement = {"date_export": donnees["date_export"], "donnees": donnees}
+            if table in TABLES_UNE_LIGNE_PAR_DATE:
+                enregistrement["semaine_export"] = int(pd.Timestamp(donnees["date_export"]).isocalendar().week)
+            corps.append(enregistrement)
+        self._requete("POST", TABLES_SUPABASE[table], corps=corps, entetes={"Prefer": "return=minimal"})
+
+    def completer_ligne(self, table: str, date_iso: str, valeurs: dict, remplacer: bool = False) -> None:
+        """Remplit les valeurs vides de la ligne d'une date (sans modifier les autres).
+        Avec remplacer=True, les valeurs données remplacent aussi celles déjà présentes."""
+        nom = TABLES_SUPABASE[table]
+        cle = "date_export" if table in TABLES_UNE_LIGNE_PAR_DATE else "id"
+        lignes = self._requete("GET", nom, {"select": f"{cle},donnees", "date_export": f"eq.{date_iso}"}) or []
+        for ligne in lignes:
+            donnees = dict(ligne["donnees"])
+            for col, v in valeurs.items():
+                if remplacer or donnees.get(col) in (None, ""):
+                    donnees[col] = _valeur_json(v)
+            self._requete("PATCH", nom, {cle: f"eq.{ligne[cle]}"}, corps={"donnees": donnees},
+                          entetes={"Prefer": "return=minimal"})
+
+    def supprimer_date(self, table: str, date_iso: str) -> None:
+        """Retire les lignes d'une date (avant de les réécrire lors d'un recalcul)."""
+        self._requete("DELETE", TABLES_SUPABASE[table], {"date_export": f"eq.{date_iso}"},
+                      entetes={"Prefer": "return=minimal"})
+
+    def maj_graphiques(self, archive: dict) -> None:
+        pass  # les graphiques sont affichés dans l'application et dans le PDF
+
+    # --- paramètres ---------------------------------------------------------
+    def lire_parametres(self) -> dict:
+        lignes = self._tout_lire("parametres", {"select": "cle,valeur", "order": "cle.asc"})
+        return {l["cle"]: l["valeur"] for l in lignes}
+
+    def ecrire_parametres(self, valeurs: dict) -> None:
+        if not valeurs:
+            return
+        corps = [{"cle": k, "valeur": v, "modifie_le": pd.Timestamp.now(tz="UTC").isoformat()}
+                 for k, v in valeurs.items()]
+        self._requete("POST", "parametres", {"on_conflict": "cle"}, corps=corps,
+                      entetes={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+    # --- clients spécifiques ------------------------------------------------
+    def lire_clients(self) -> dict:
+        """{SIREN: nom} des clients spécifiques enregistrés."""
+        lignes = self._tout_lire("clients_specifiques", {"select": "siren,nom", "order": "siren.asc"})
+        return {l["siren"]: l["nom"] or f"SIREN {l['siren']}" for l in lignes}
+
+    def ecrire_clients(self, clients: dict) -> None:
+        """Remplace la liste des clients spécifiques par celle donnée ({SIREN: nom})."""
+        actuels = set(self.lire_clients())
+        a_retirer = sorted(actuels - set(clients))
+        if a_retirer:
+            self._requete("DELETE", "clients_specifiques", {"siren": f"in.({','.join(a_retirer)})"},
+                          entetes={"Prefer": "return=minimal"})
+        if clients:
+            maintenant = pd.Timestamp.now(tz="UTC").isoformat()
+            corps = [{"siren": s, "nom": n or "", "modifie_le": maintenant} for s, n in clients.items()]
+            self._requete("POST", "clients_specifiques", {"on_conflict": "siren"}, corps=corps,
+                          entetes={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
+
+# ============================================================================
 # 4. FONCTIONS UTILISÉES PAR L'APPLICATION
 # ============================================================================
 
-_stockage: StockageLocal | StockageGoogle = StockageLocal()
+_stockage: StockageLocal | StockageGoogle | StockageSupabase = StockageLocal()
 _cache: dict = {}
 DUREE_CACHE = 120  # secondes : évite de relire le Google Sheet à chaque clic
 
@@ -839,6 +1022,56 @@ def migrer_archive_locale() -> int:
     if nouvelles:
         _maj_graphiques()
     return len(nouvelles)
+
+
+def transferer_depuis(source) -> dict:
+    """
+    Copie dans le stockage actif (Supabase) l'archive d'une autre source (Google Sheet) :
+    les dates absentes de chaque table, les réglages absents et, si la liste est encore vide,
+    les clients spécifiques du lien enregistré. Rien n'est effacé, ni d'un côté ni de l'autre.
+    Renvoie un résumé {table: nombre de dates copiées, "parametres": n, "clients": n}.
+    """
+    resume = {}
+    for t in TABLES:
+        contenu = source.lire(t)
+        connues = set(_stockage.lire(t)["date_export"])
+        nouvelles = contenu[~contenu["date_export"].isin(connues)]
+        if not nouvelles.empty:
+            _stockage.ajouter(t, nouvelles)
+        resume[t] = int(nouvelles["date_export"].nunique())
+    actuels, anciens = _stockage.lire_parametres(), source.lire_parametres()
+    absents = {k: v for k, v in anciens.items() if k not in actuels}
+    if absents:
+        _stockage.ecrire_parametres({**actuels, **absents})
+    resume["parametres"] = len(absents)
+    resume["clients"] = 0
+    if hasattr(_stockage, "lire_clients") and not _stockage.lire_clients():
+        lien = {**anciens, **actuels}.get("lien_gsheet", "")
+        if lien:
+            try:
+                clients = clients_depuis_tableau(source.lire_tableau(lien)) \
+                    if hasattr(source, "lire_tableau") else lire_clients_gsheet(lien)
+            except Exception:
+                clients = lire_clients_gsheet(lien)
+            _stockage.ecrire_clients(clients)
+            resume["clients"] = len(clients)
+    _cache.clear()
+    return resume
+
+
+def clients_enregistres() -> dict | None:
+    """Clients spécifiques enregistrés dans la base (None si le stockage ne les gère pas)."""
+    if not hasattr(_stockage, "lire_clients"):
+        return None
+    if "clients" not in _cache or time.time() - _cache["clients"][0] > DUREE_CACHE:
+        _cache["clients"] = (time.time(), _stockage.lire_clients())
+    return dict(_cache["clients"][1])
+
+
+def enregistrer_clients(clients: dict) -> None:
+    """Remplace la liste des clients spécifiques enregistrée ({SIREN: nom})."""
+    _stockage.ecrire_clients(clients)
+    _cache.pop("clients", None)
 
 
 # ============================================================================

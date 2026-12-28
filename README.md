@@ -4,6 +4,58 @@ Application Streamlit qui transforme l'export ODICEE
 (`Export_Controle_lots_de_travaux_BS_AAAA-MM-JJ.xlsx`) en lots de contrôle prêts à envoyer
 aux bureaux de contrôle, et qui archive les résultats de chaque export.
 
+
+## Base de données Supabase (recommandé)
+
+L'archive, les réglages et la liste des clients spécifiques sont enregistrés dans le projet
+Supabase **« FredyPayet »** (Europe, plan gratuit). Les tables sont déjà créées :
+
+| Table | Contenu |
+|---|---|
+| `archive_synthese` | Une ligne par export archivé (indicateurs du rapport hebdomadaire) |
+| `archive_detail` | Opérations intégrées par bénéficiaire et fiche CEE |
+| `archive_etapes` | Lots par étape de contrôle (camembert) |
+| `archive_bureaux` | Lots en contrôle par bureau (histogramme) |
+| `archive_planning` | Planning de la semaine, une ligne par export |
+| `parametres` | Pourcentages par bureau, destinataires du mail, délais du planning… |
+| `clients_specifiques` | SIREN + nom des clients à lots réservés |
+
+Chaque ligne d'archive garde ses indicateurs dans une colonne JSON `donnees` : ajouter un
+indicateur ne demande aucune modification de la base. Les tables ne sont accessibles qu'avec
+la clé secrète (sécurité RLS activée, aucun accès avec la clé publique).
+
+### Brancher l'application (une seule fois)
+1. Sur supabase.com, ouvrez le projet « FredyPayet » → **Settings → API Keys** → copiez la clé
+   **secret** (elle commence par `sb_secret_`).
+2. Sur share.streamlit.io : votre application → ⋮ → **Settings → Secrets**. Ajoutez en haut :
+   ```toml
+   [supabase]
+   url = "https://umdfxciwnykkdocasnlo.supabase.co"
+   cle_secrete = "sb_secret_…"
+   ```
+   Gardez la section `[gcp_service_account]` existante le temps du transfert.
+3. **Save** : l'application redémarre. La barre latérale affiche « enregistrés dans la base
+   Supabase ✅ ».
+4. Onglet **📈 Historique → 💾 Sauvegarder ou restaurer l'archive → 📥 Transférer l'archive du
+   Google Sheet vers Supabase**. Les exports archivés, les réglages et la liste des clients
+   (lue depuis le lien enregistré) sont copiés. Rien n'est effacé dans le Google Sheet ; le
+   bouton peut être relancé sans créer de doublon.
+
+### Clients spécifiques
+Barre latérale, section 3 : la liste est lue dans la base. **✏️ Modifier la liste** permet
+d'ajouter, corriger ou retirer un client, puis **💾 Enregistrer la liste**. Un fichier déposé
+(Excel ou CSV) sert au calcul en cours et peut remplacer la liste avec « Enregistrer cette
+liste dans la base ».
+
+### À savoir (plan gratuit)
+- Un projet sans activité pendant une semaine est mis en pause. L'application affiche alors
+  « Supabase ne répond pas » : ouvrez le projet sur supabase.com, il redémarre en quelques
+  minutes.
+- Pas de sauvegarde automatique : téléchargez de temps en temps l'archive complète (onglet
+  Historique → « Télécharger l'archive complète (Excel) »).
+- L'onglet « Graphiques » du Google Sheet n'existe plus : les graphiques sont dans
+  l'application et dans le PDF.
+
 ## Contenu du dossier
 
 | Fichier | Rôle |
@@ -11,7 +63,7 @@ aux bureaux de contrôle, et qui archive les résultats de chaque export.
 | `app.py` | Interface (écrans, boutons, graphiques) |
 | `regles.py` | **Toutes les règles métier** (éligibilité, types de lot, construction des lots, bureaux) |
 | `exports.py` | Fichiers Excel téléchargés (un fichier par fiche CEE, un onglet par lot) |
-| `stockage.py` | Archive et réglages (Google Sheet ou dossier local), lecture de la liste des clients |
+| `stockage.py` | Archive, réglages et clients (Supabase, Google Sheet ou dossier local) |
 | `rapport_pdf.py` | Rapport PDF hebdomadaire (schéma du flux, indicateurs, graphiques) |
 | `comparaison.py` | Comparaison de deux exports : lots sortis d'une étape d'une semaine à l'autre |
 | `depot.py` | Dépôt des lots (Période 4 / 5) et actions à mener sur les dossiers |

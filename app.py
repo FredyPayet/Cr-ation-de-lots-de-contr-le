@@ -128,7 +128,8 @@ def _fichiers_anciens() -> list[str]:
     controles = [
         ("regles.py", hasattr(regles, "lignes_audit")
          and (planning is None or any(c[2] == "statut_controle" for c in regles.COLONNES))),
-        ("stockage.py", hasattr(stockage, "sans_categories") and hasattr(stockage, "archiver_planning")),
+        ("stockage.py", hasattr(stockage, "sans_categories") and hasattr(stockage, "archiver_planning")
+         and hasattr(stockage, "StockageSupabase")),
         ("messagerie.py", hasattr(messagerie, "fichier_outlook") and "phrase_planning" in getattr(
             getattr(messagerie, "corps_par_defaut", None), "__code__", type("", (), {"co_varnames": ()})).co_varnames),
         ("exports.py", hasattr(exports, "excel_tableau")),
@@ -226,6 +227,22 @@ def preparer_pdf_planning(_charge: dict, cle: str, _resume: dict, auteur: str,
     return planning_pdf.generer_pdf(_charge, _resume, auteur)
 
 
+@st.cache_resource(show_spinner="Connexion à la base Supabase…")
+def connexion_supabase(url: str, cle: str):
+    return stockage.StockageSupabase(url, cle)
+
+
+def secrets_supabase() -> tuple[str, str] | None:
+    """Adresse du projet et clé secrète Supabase (section [supabase] des secrets Streamlit)."""
+    try:
+        if "supabase" in st.secrets:
+            s = st.secrets["supabase"]
+            return str(s.get("url", "")), str(s.get("cle_secrete", ""))
+    except Exception:  # pas de fichier de secrets (utilisation en local)
+        pass
+    return None
+
+
 def secrets_google() -> tuple[dict, str] | None:
     try:
         if "gcp_service_account" in st.secrets:
@@ -239,7 +256,16 @@ def secrets_google() -> tuple[dict, str] | None:
 
 erreur_stockage = None
 config_google = secrets_google()
-if config_google:
+config_supabase = secrets_supabase()
+if config_supabase:
+    # Supabase est prioritaire ; le Google Sheet reste disponible pour le transfert
+    try:
+        stockage.utiliser(connexion_supabase(*config_supabase))
+    except Exception as e:
+        connexion_supabase.clear()          # réessayer au prochain chargement de page
+        erreur_stockage = str(e)
+        stockage.utiliser(stockage.StockageLocal())
+elif config_google:
     try:
         stockage.utiliser(connexion_google(json.dumps(config_google[0]), config_google[1]))
         if not st.session_state.get("migration_faite"):
@@ -256,7 +282,13 @@ sauves = stockage.charger_parametres()
 with st.sidebar:
     st.markdown("## 📦 Création des lots")
     infos = stockage.infos_stockage()
-    if infos["mode"] == "google":
+    if infos["mode"] == "supabase":
+        st.caption(f"💾 Archive, réglages et clients enregistrés dans la "
+                   f"[base Supabase]({infos['url']}) ✅")
+    elif config_supabase and erreur_stockage:
+        st.error(f"⚠️ Base Supabase inaccessible : {erreur_stockage} "
+                 "L'archive est enregistrée temporairement en attendant.")
+    elif infos["mode"] == "google":
         st.caption(f"💾 Archive et réglages enregistrés dans le "
                    f"[Google Sheet d'archive]({infos['url']}) (onglet « {stockage.ONGLET_SYNTHESE} ») ✅")
     elif erreur_stockage:
@@ -312,39 +344,103 @@ with st.sidebar:
         non_fatal = st.checkbox(f"Non fatal (réalisation après le {date_fr(bornes['non_fatal_apres'])})")
 
         st.markdown("### 3. Clients à lots réservés")
-        url = st.text_input("Lien du Google Sheet (SIREN + nom du client)",
-                            value=sauves.get("lien_gsheet", ""),
-                            placeholder="https://docs.google.com/spreadsheets/d/…",
-                            help="Lien de partage (« Tous les utilisateurs disposant du lien ») "
-                                 "ou lien « Publier sur le Web ».")
-        clients = {}
-        fichier_clients = st.file_uploader(
-            "… ou déposez la liste des clients (Excel ou CSV)", type=["xlsx", "csv"],
-            key="fichier_clients",
-            help="À utiliser si le Google Sheet ne peut pas être partagé publiquement. "
-                 "Colonnes attendues : « SIREN » et « Nom » (ou « Client »). "
-                 "Le fichier déposé est prioritaire sur le lien.")
-        if fichier_clients is not None:
+        clients_base = None
+        if stockage.mode_stockage() == "supabase":
             try:
-                clients = stockage.lire_clients_fichier(fichier_clients)
-                st.caption(f"✅ {len(clients)} client(s) chargé(s) depuis le fichier. "
-                           "Leurs dossiers auront des lots réservés.")
-            except ValueError as e:
-                st.error(str(e))
-        elif url.strip():
-            try:
-                clients = charger_clients(url.strip())
-                st.caption(f"✅ {len(clients)} client(s) chargé(s). Leurs dossiers auront des lots réservés.")
-            except ValueError as e:
-                st.error(str(e))
-            c1, c2 = st.columns(2)
-            if c1.button("Enregistrer le lien", width="stretch"):
-                stockage.enregistrer_parametres({"lien_gsheet": url.strip()})
-                st.toast("Lien enregistré ✅")
-            if c2.button("Actualiser", width="stretch",
-                         help="Relit le Google Sheet (utile si vous venez de le modifier)."):
-                charger_clients.clear()
-                st.rerun()
+                clients_base = stockage.clients_enregistres()
+            except Exception as e:
+                clients_base = {}
+                st.error(f"La liste des clients n'a pas pu être lue dans la base : {e}")
+        if clients_base is not None:
+            # --- Mode Supabase : la liste est enregistrée dans la base ---
+            clients = {}
+            fichier_clients = st.file_uploader(
+                "Déposer une liste de clients (Excel ou CSV)", type=["xlsx", "csv"],
+                key="fichier_clients",
+                help="Colonnes attendues : « SIREN » et « Nom » (ou « Client »). Le fichier sert pour "
+                     "ce calcul ; cliquez ensuite sur « Enregistrer » pour remplacer la liste de la base.")
+            if fichier_clients is not None:
+                try:
+                    clients = stockage.lire_clients_fichier(fichier_clients)
+                    st.caption(f"✅ {len(clients)} client(s) lus dans le fichier (utilisés pour ce calcul).")
+                    if st.button("💾 Enregistrer cette liste dans la base", width="stretch",
+                                 help="Remplace la liste enregistrée par celle du fichier."):
+                        stockage.enregistrer_clients(clients)
+                        st.toast(f"{len(clients)} client(s) enregistré(s) ✅")
+                except ValueError as e:
+                    st.error(str(e))
+            else:
+                clients = clients_base
+                st.caption(f"✅ {len(clients)} client(s) enregistré(s) dans la base. Leurs dossiers auront "
+                           "des lots réservés." if clients else
+                           "Aucun client enregistré : ajoutez-en ci-dessous ou déposez une liste.")
+            with st.expander(f"✏️ Modifier la liste ({len(clients_base)} clients)"):
+                tableau_clients = pd.DataFrame(
+                    [{"SIREN": s, "Nom du client": n} for s, n in clients_base.items()],
+                    columns=["SIREN", "Nom du client"])
+                modifie = st.data_editor(
+                    tableau_clients, num_rows="dynamic", hide_index=True, width="stretch",
+                    key="editeur_clients",
+                    column_config={"SIREN": st.column_config.TextColumn(
+                        "SIREN", help="9 chiffres", required=True, max_chars=11),
+                        "Nom du client": st.column_config.TextColumn("Nom du client")})
+                st.caption("Ajoutez une ligne en bas du tableau ; pour en retirer une, cochez-la puis "
+                           "cliquez sur la corbeille. Rien n'est enregistré avant le bouton ci-dessous.")
+                if st.button("💾 Enregistrer la liste", key="enregistrer_clients", width="stretch"):
+                    nouveaux, invalides = {}, []
+                    for _, l in modifie.iterrows():
+                        brut = "" if pd.isna(l["SIREN"]) else str(l["SIREN"]).strip()
+                        s = regles.normaliser_siren(brut)
+                        if not s or len(s) > 9:
+                            if brut:                      # ligne vide : simplement ignorée
+                                invalides.append(brut)
+                            continue
+                        nom_c = "" if pd.isna(l["Nom du client"]) else str(l["Nom du client"]).strip()
+                        nouveaux[s] = nom_c or f"SIREN {s}"
+                    if invalides:
+                        st.error("Ces SIREN ne sont pas valides (9 chiffres attendus) : "
+                                 + ", ".join(invalides) + ". Corrigez-les puis réessayez.")
+                    else:
+                        try:
+                            stockage.enregistrer_clients(nouveaux)
+                            st.toast(f"Liste enregistrée : {len(nouveaux)} client(s) ✅")
+                            st.rerun()
+                        except Exception as e:
+                            st.error(f"La liste n'a pas pu être enregistrée : {e}")
+        else:
+            url = st.text_input("Lien du Google Sheet (SIREN + nom du client)",
+                                value=sauves.get("lien_gsheet", ""),
+                                placeholder="https://docs.google.com/spreadsheets/d/…",
+                                help="Lien de partage (« Tous les utilisateurs disposant du lien ») "
+                                     "ou lien « Publier sur le Web ».")
+            clients = {}
+            fichier_clients = st.file_uploader(
+                "… ou déposez la liste des clients (Excel ou CSV)", type=["xlsx", "csv"],
+                key="fichier_clients",
+                help="À utiliser si le Google Sheet ne peut pas être partagé publiquement. "
+                     "Colonnes attendues : « SIREN » et « Nom » (ou « Client »). "
+                     "Le fichier déposé est prioritaire sur le lien.")
+            if fichier_clients is not None:
+                try:
+                    clients = stockage.lire_clients_fichier(fichier_clients)
+                    st.caption(f"✅ {len(clients)} client(s) chargé(s) depuis le fichier. "
+                               "Leurs dossiers auront des lots réservés.")
+                except ValueError as e:
+                    st.error(str(e))
+            elif url.strip():
+                try:
+                    clients = charger_clients(url.strip())
+                    st.caption(f"✅ {len(clients)} client(s) chargé(s). Leurs dossiers auront des lots réservés.")
+                except ValueError as e:
+                    st.error(str(e))
+                c1, c2 = st.columns(2)
+                if c1.button("Enregistrer le lien", width="stretch"):
+                    stockage.enregistrer_parametres({"lien_gsheet": url.strip()})
+                    st.toast("Lien enregistré ✅")
+                if c2.button("Actualiser", width="stretch",
+                             help="Relit le Google Sheet (utile si vous venez de le modifier)."):
+                    charger_clients.clear()
+                    st.rerun()
 
         st.markdown("### 4. Part de marché des bureaux (%)")
         bureaux = regles.liste_bureaux(df)
@@ -635,8 +731,8 @@ with onglet_creation:
 @st.dialog("Archiver les résultats du jour", width="large")
 def confirmer_archive(archive: dict, planning_archive: dict | None = None):
     s = archive["synthese"]
-    ou = ("dans le **Google Sheet d'archive**" if stockage.mode_stockage() == "google"
-          else "**temporairement** (Google Sheet non configuré)")
+    ou = {"supabase": "dans la **base Supabase**", "google": "dans le **Google Sheet d'archive**"}.get(
+        stockage.mode_stockage(), "**temporairement** (aucune base configurée)")
     st.markdown(f"Vous allez archiver l'export du **{date_fr(s['date_export'])}** "
                 f"(semaine **{s['semaine_export']}**) {ou}.")
     g, d = st.columns(2)
@@ -1487,7 +1583,9 @@ with onglet_historique:
         archive_h = {t: pd.DataFrame(columns=list(LIBELLES[t])) for t in stockage.TABLES}
     synthese_h = archive_h["synthese"].sort_values("date_export").reset_index(drop=True)
 
-    if stockage.mode_stockage() == "google":
+    if stockage.mode_stockage() == "supabase":
+        st.caption(f"💾 Archive enregistrée dans la [base Supabase]({stockage.infos_stockage()['url']}).")
+    elif stockage.mode_stockage() == "google":
         st.caption(f"💾 Archive enregistrée dans le [Google Sheet d'archive]({stockage.infos_stockage()['url']}) "
                    "(onglet « Graphiques » mis à jour à chaque archivage).")
     else:
@@ -1889,6 +1987,26 @@ with onglet_historique:
                 st.rerun()
             except Exception as e:
                 st.error(f"Import impossible : {e}")
+
+        # Passage du Google Sheet à Supabase : copie de l'historique (rien n'est effacé)
+        if stockage.mode_stockage() == "supabase" and config_google:
+            st.markdown("**Reprendre l'historique du Google Sheet**")
+            st.caption("Copie dans Supabase les exports archivés dans le Google Sheet, les réglages et "
+                       "la liste des clients spécifiques. Les dates déjà présentes dans Supabase sont "
+                       "ignorées ; le Google Sheet n'est pas modifié. Vous pouvez relancer le transfert "
+                       "sans risque de doublon.")
+            if st.button("📥 Transférer l'archive du Google Sheet vers Supabase", key="transfert_supabase"):
+                try:
+                    with st.spinner("Transfert en cours (une à deux minutes)…"):
+                        source = stockage.StockageGoogle(config_google[0], config_google[1])
+                        resume_t = stockage.transferer_depuis(source)
+                    st.session_state["message_archive"] = (
+                        f"Transfert terminé ✅ : {resume_t['synthese']} export(s) archivé(s), "
+                        f"{resume_t['planning']} planning(s), {resume_t['parametres']} réglage(s) et "
+                        f"{resume_t['clients']} client(s) spécifique(s) copiés dans Supabase.")
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Le transfert n'a pas pu se faire : {e}")
 
 
 # ============================================================================
