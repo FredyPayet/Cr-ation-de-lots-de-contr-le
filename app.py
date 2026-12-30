@@ -1592,6 +1592,80 @@ with onglet_historique:
         st.warning("Archive temporaire : elle peut être effacée au redémarrage de l'application. "
                    "Configurez le Google Sheet (README.md) ou téléchargez l'archive après chaque archivage.")
 
+    # ---------------- Activité par période : lots créés, envoyés, reçus, traités ----------------
+    st.markdown("#### Activité par période")
+    if df is None:
+        st.info("Chargez un export (panneau de gauche) pour voir les lots créés, envoyés, reçus et traités "
+                "par année, mois ou semaine.")
+    else:
+        c1, c2, c3 = st.columns([1.4, 1, 1], vertical_alignment="bottom")
+        granularite = c1.radio("Regrouper par", list(regles.GRANULARITES),
+                               format_func=regles.GRANULARITES.get, index=1, horizontal=True,
+                               key="granularite_activite")
+        d0_def, d1_def = regles.bornes_activite(df, granularite, date_export)
+        # Dates proposées selon le regroupement choisi (modifiables)
+        debut_a = c2.date_input("Du", value=d0_def, format="DD/MM/YYYY", key=f"debut_activite_{granularite}")
+        fin_a = c3.date_input("Au (inclus)", value=d1_def, format="DD/MM/YYYY", key=f"fin_activite_{granularite}")
+        if debut_a is None or fin_a is None:
+            st.info("Indiquez une date de début et une date de fin.")
+        elif debut_a > fin_a:
+            st.error("La date de début doit être avant la date de fin.")
+        else:
+            act = regles.activite_par_periode(df, granularite, debut_a, fin_a)
+            couleurs_act = {"creation": COULEURS["apres"], "envoi": COULEURS["objectif"],
+                            "retour": "#2E7D32", "traitement": "#0E7490"}
+            fig = go.Figure()
+            for rang, (cle, _col, nom, _source) in enumerate(regles.INDICATEURS_ACTIVITE):
+                fig.add_bar(x=act["libelle"], y=act[f"lots_{cle}"], name=nom, offsetgroup=cle, legendrank=rang,
+                            marker_color=couleurs_act[cle],
+                            text=[v if v else "" for v in act[f"lots_{cle}"]], textposition="inside",
+                            customdata=act[[f"ops_{cle}"]].values,
+                            hovertemplate="%{x} — " + nom + " : %{y} lot(s), %{customdata[0]} opération(s)"
+                                          "<extra></extra>")
+                # Rénovation globale audit : posée au-dessus, violette et hachurée
+                fig.add_bar(x=act["libelle"], y=act[f"audit_lots_{cle}"], base=act[f"lots_{cle}"],
+                            offsetgroup=cle, name=f"{AUDIT} (en plus)", legendgroup="audit", legendrank=99,
+                            showlegend=(cle == "creation"), marker_color=COULEURS["audit"],
+                            marker_pattern_shape="/", customdata=act[[f"audit_ops_{cle}"]].values,
+                            hovertemplate="%{x} — " + nom + f" ({AUDIT}) : " + "%{y} lot(s), "
+                                          "%{customdata[0]} opération(s)<extra></extra>")
+            plus_haut = max([int((act[f"lots_{c}"] + act[f"audit_lots_{c}"]).max()) for c, *_ in
+                             regles.INDICATEURS_ACTIVITE] + [1])
+            fig.update_layout(barmode="group", height=420, margin=dict(l=0, r=0, t=10, b=0),
+                              font=dict(size=14), plot_bgcolor="white",
+                              legend=dict(orientation="h", y=-0.22),
+                              xaxis=dict(type="category", tickangle=-35 if len(act) > 8 else 0),
+                              yaxis=dict(title="Nombre de lots", gridcolor="#E5E9F0", rangemode="tozero",
+                                         tickformat="d", dtick=1 if plus_haut <= 10 else None))
+            st.plotly_chart(fig, width="stretch")
+
+            totaux_act = {cle: int(act[f"lots_{cle}"].sum()) for cle, *_ in regles.INDICATEURS_ACTIVITE}
+            st.caption(
+                f"Du {debut_a:%d/%m/%Y} au {fin_a:%d/%m/%Y} (hors {AUDIT}) : "
+                + " · ".join(f"**{fr(totaux_act[cle])}** {nom.lower()}"
+                             for cle, _c, nom, _s in regles.INDICATEURS_ACTIVITE)
+                + ". Un lot est compté dans la période de sa date : "
+                + ", ".join(f"{nom.lower()} = {source}" for _k, _c, nom, source in regles.INDICATEURS_ACTIVITE)
+                + ".")
+            if df["date_termine"].notna().sum() == 0:
+                st.warning("ℹ️ **Lots traités** : la colonne AG « Date de passage du lot de contrôle à Terminé » "
+                           "est vide dans cet export. Les lots traités restent donc à 0.")
+
+            # Tableau et export
+            vue_act = pd.DataFrame({"Période": act["libelle"]})
+            for cle, _col, nom, _s in regles.INDICATEURS_ACTIVITE:
+                vue_act[nom] = act[f"lots_{cle}"]
+                vue_act[f"{nom} : opérations"] = act[f"ops_{cle}"]
+                vue_act[f"{nom} : audit"] = act[f"audit_lots_{cle}"]
+            with st.expander("Voir le tableau"):
+                st.dataframe(vue_act, hide_index=True, width="stretch")
+                st.download_button(
+                    "⬇️ Télécharger (Excel)", key="export_activite",
+                    data=exports.excel_tableau({"Activité par période": vue_act}),
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    file_name=f"Activite_par_{granularite}_{debut_a:%Y-%m-%d}_au_{fin_a:%Y-%m-%d}.xlsx")
+    st.divider()
+
     # ---------------- Comparaison avec l'export de la semaine précédente ----------------
     st.markdown("#### Comparaison de deux exports")
     if comparaison is None:

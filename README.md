@@ -256,6 +256,23 @@ pour choisir le critère, export Excel de chaque liste ou de toutes :
 **3. Opérations écartées** — uniquement les motifs « Moins de 2 mois avant la fin du délai de
 contrôle » et « Statut AH « Sans objet » sur le dossier ».
 
+## Onglet « 📈 Historique » : activité par période
+
+Histogramme des **lots créés, envoyés, reçus et traités**, regroupés par **année, mois ou
+semaine** (choix « Regrouper par »), sur la plage « Du / Au » (proposée : toutes les années,
+les 12 derniers mois ou les 12 dernières semaines). Calculé directement à partir de l'export
+chargé : pas besoin d'archive.
+
+| Indicateur | Date utilisée (la plus ancienne des lignes du lot) |
+|---|---|
+| Lots créés | Date de création (W) |
+| Lots envoyés | Date d'envoi du lot de contrôle (Z) |
+| Lots reçus | Date de retour du lot de contrôle (AA) |
+| Lots traités | Date de passage du lot de contrôle à Terminé (AG) |
+
+La catégorie « Rénovation globale audit » est posée au-dessus de chaque barre (violet hachuré).
+Le survol donne aussi le nombre d'opérations. « Voir le tableau » permet l'export Excel.
+
 ## Onglet « 📈 Historique » : comparaison de deux exports
 
 En haut de l'onglet, déposez l'**export de la semaine précédente** : il est comparé à l'export
