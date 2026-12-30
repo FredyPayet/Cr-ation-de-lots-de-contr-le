@@ -1075,8 +1075,8 @@ def lots_et_dates(df: pd.DataFrame, lignes: pd.Series | None = None) -> pd.DataF
 INDICATEURS_ACTIVITE = [("creation", "date_creation", "Lots créés", "date de création (W)"),
                         ("envoi", "date_envoi", "Lots envoyés", "date d'envoi (Z)"),
                         ("retour", "date_retour", "Lots reçus", "date de retour (AA)"),
-                        ("traitement", "date_termine", "Lots traités",
-                         "date de passage à Terminé (AG)")]
+                        ("traitement", "date_traitement", "Lots traités",
+                         "date de passage à Terminé (AG), à défaut export où le lot est vu « Lot traité »")]
 GRANULARITES = {"annee": "Année", "mois": "Mois", "semaine": "Semaine"}
 MOIS_COURTS = ["janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.",
                "nov.", "déc."]
@@ -1100,41 +1100,81 @@ def libelle_periode(debut: pd.Timestamp, granularite: str) -> str:
     return f"S{iso.week} {iso.year} ({debut:%d/%m})"
 
 
-def activite_par_periode(df: pd.DataFrame, granularite: str, debut: date, fin: date) -> pd.DataFrame:
+ETAPE_TRAITE = "Lot traité"
+COLONNES_LOTS_SUIVI = ["lot", "fiche", "etape", "date_creation", "date_envoi", "date_retour", "date_termine",
+                       "traite", "nb_ops", "nb_ops_audit"]
+
+
+def resume_lots(df: pd.DataFrame) -> pd.DataFrame:
     """
-    Nombre de lots (et d'opérations) créés, envoyés, reçus et traités par période.
-    Un lot est compté dans la période de sa date (la plus ancienne de ses lignes) :
-    création = colonne W, envoi = Z, retour = AA, traitement = AG (passage à « Terminé »).
-    Seules les dates entre `debut` et `fin` (inclus) sont comptées ; toutes les périodes
-    de l'intervalle sont présentes, même sans activité.
+    Une ligne par lot de l'export, à enregistrer dans la base à l'archivage :
+    fiche(s), étape(s), dates (la plus ancienne des lignes du lot), opérations, dont audit,
+    et « traite » = vrai si une ligne du lot est à l'étape « Lot traité ».
+    """
+    avec_lot = df[(df["lot"] != "") & (df["lot"].map(normaliser) != normaliser(LOT_VIDE))]
+    if avec_lot.empty:
+        return pd.DataFrame(columns=COLONNES_LOTS_SUIVI)
+    avec_lot = avec_lot.assign(audit=lignes_audit(avec_lot),
+                               traite=avec_lot["etape"].map(normaliser) == normaliser(ETAPE_TRAITE))
+
+    def uniques(v):
+        return ", ".join(sorted({str(x) for x in v if str(x) not in ("", "nan")}))
+
+    return avec_lot.groupby("lot").agg(
+        fiche=("fiche", uniques), etape=("etape", uniques),
+        date_creation=("date_creation_lot", "min"), date_envoi=("date_envoi", "min"),
+        date_retour=("date_retour", "min"), date_termine=("date_termine", "min"),
+        traite=("traite", "any"), nb_ops=("lot", "size"), nb_ops_audit=("audit", "sum"),
+    ).reset_index()[COLONNES_LOTS_SUIVI]
+
+
+def activite_par_periode(lots: pd.DataFrame, granularite: str, debut: date, fin: date) -> pd.DataFrame:
+    """
+    Nombre de lots (et d'opérations) créés, envoyés, reçus et traités par période, à partir
+    de la table des lots enregistrée dans la base (lots_suivi), sans export chargé.
+    Un lot est compté dans la période de sa date : création = W, envoi = Z, retour = AA,
+    traitement = AG (passage à « Terminé ») ou, à défaut, date de l'export où le lot a été vu
+    à l'étape « Lot traité » pour la première fois.
+    Seules les dates entre `debut` et `fin` (inclus) sont comptées ; toutes les périodes de
+    l'intervalle sont présentes, même sans activité.
     Colonnes : periode, libelle, puis pour chaque indicateur lots_<clé>, ops_<clé> (hors
-    « Rénovation globale audit ») et audit_lots_<clé>, audit_ops_<clé>.
+    « Rénovation globale audit ») et audit_lots_<clé>, audit_ops_<clé>. Un lot qui contient
+    des deux est compté dans chaque catégorie.
     """
     d0, d1 = pd.Timestamp(debut), pd.Timestamp(fin)
-    periodes = pd.Series(pd.date_range(d0, d1, freq="D"))
-    t = pd.DataFrame({"periode": sorted(set(debut_periode(periodes, granularite)))})
+    t = pd.DataFrame({"periode": sorted(set(debut_periode(pd.Series(pd.date_range(d0, d1, freq="D")),
+                                                          granularite)))})
     t["libelle"] = [libelle_periode(p, granularite) for p in t["periode"]]
-    audit = lignes_audit(df)
-    for prefixe, lots in (("", lots_et_dates(df, ~audit)), ("audit_", lots_et_dates(df, audit))):
+    lots = lots.copy()
+    for col in ("date_creation", "date_envoi", "date_retour", "date_termine", "traite_le"):
+        lots[col] = pd.to_datetime(lots[col], errors="coerce") if col in lots else pd.NaT
+    lots["date_traitement"] = lots["date_termine"].fillna(lots["traite_le"])
+    nb_ops = pd.to_numeric(lots["nb_ops"], errors="coerce").fillna(0)
+    nb_audit = pd.to_numeric(lots["nb_ops_audit"], errors="coerce").fillna(0)
+    categories = (("", lots.assign(ops=nb_ops - nb_audit)[nb_ops - nb_audit > 0]),
+                  ("audit_", lots.assign(ops=nb_audit)[nb_audit > 0]))
+    for prefixe, sous in categories:
         for cle, col, _, _ in INDICATEURS_ACTIVITE:
-            dans = lots[lots[col].between(d0, d1, inclusive="both")]
+            dans = sous[sous[col].between(d0, d1, inclusive="both")]
             groupe = dans.assign(periode=debut_periode(dans[col], granularite)).groupby("periode")
             t[f"{prefixe}lots_{cle}"] = t["periode"].map(groupe.size()).fillna(0).astype(int)
-            t[f"{prefixe}ops_{cle}"] = t["periode"].map(groupe["nb_ops"].sum()).fillna(0).astype(int)
+            t[f"{prefixe}ops_{cle}"] = t["periode"].map(groupe["ops"].sum()).fillna(0).astype(int)
     return t
 
 
-def bornes_activite(df: pd.DataFrame, granularite: str, date_export: date) -> tuple[date, date]:
+def bornes_activite(lots: pd.DataFrame, granularite: str, jour: date) -> tuple[date, date]:
     """Plage proposée par défaut : toutes les années ; 12 derniers mois ; 12 dernières semaines."""
-    fin = pd.Timestamp(date_export)
+    fin = pd.Timestamp(jour)
     if granularite == "annee":
-        dates = pd.concat([df[c] for c in ("date_creation_lot", "date_envoi", "date_retour", "date_termine")])
+        dates = pd.concat([pd.to_datetime(lots[c], errors="coerce") for c in
+                           ("date_creation", "date_envoi", "date_retour") if c in lots] or [pd.Series(dtype="datetime64[ns]")])
         premiere = dates.min()
         debut = pd.Timestamp(year=(premiere if pd.notna(premiere) else fin).year, month=1, day=1)
     elif granularite == "mois":
         debut = (fin - pd.DateOffset(months=11)).to_period("M").start_time
     else:
-        debut = (fin - pd.Timedelta(weeks=11)) - pd.Timedelta(days=(fin - pd.Timedelta(weeks=11)).weekday())
+        lundi = fin - pd.Timedelta(weeks=11)
+        debut = lundi - pd.Timedelta(days=lundi.weekday())
     return debut.date(), fin.date()
 
 

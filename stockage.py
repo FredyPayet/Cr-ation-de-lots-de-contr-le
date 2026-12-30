@@ -240,6 +240,24 @@ def _cellule(v):
 # 2. STOCKAGE LOCAL (secours)
 # ============================================================================
 
+COLONNES_LOTS = ["lot", "fiche", "etape", "date_creation", "date_envoi", "date_retour", "date_termine",
+                 "traite_le", "nb_ops", "nb_ops_audit", "premier_export", "dernier_export"]
+DATES_LOTS = ["date_creation", "date_envoi", "date_retour", "date_termine", "traite_le",
+              "premier_export", "dernier_export"]
+
+
+def _lots_propres(t: pd.DataFrame) -> pd.DataFrame:
+    """Table des lots aux bons types (dates en Timestamp, nombres entiers)."""
+    t = t.reindex(columns=COLONNES_LOTS).copy()
+    for c in DATES_LOTS:
+        t[c] = pd.to_datetime(t[c], errors="coerce")
+    for c in ("nb_ops", "nb_ops_audit"):
+        t[c] = pd.to_numeric(t[c], errors="coerce").fillna(0).astype(int)
+    for c in ("lot", "fiche", "etape"):
+        t[c] = t[c].fillna("").astype(str)
+    return t
+
+
 class StockageLocal:
     mode = "local"
 
@@ -275,6 +293,17 @@ class StockageLocal:
 
     def maj_graphiques(self, archive: dict) -> None:
         pass  # les graphiques sont affichés dans l'application
+
+    def lire_lots(self) -> pd.DataFrame:
+        chemin = DOSSIER / "lots_suivi.csv"
+        return _lots_propres(pd.read_csv(chemin, dtype=str) if chemin.exists() else pd.DataFrame())
+
+    def ecrire_lots(self, lots: pd.DataFrame) -> None:
+        """Ajoute ou remplace les lots donnés (clé : nom du lot)."""
+        tout = self.lire_lots()
+        tout = pd.concat([tout[~tout["lot"].isin(lots["lot"])], _lots_propres(lots)], ignore_index=True)
+        DOSSIER.mkdir(exist_ok=True)
+        tout.to_csv(DOSSIER / "lots_suivi.csv", index=False)
 
     def lire_parametres(self) -> dict:
         try:
@@ -753,6 +782,29 @@ class StockageSupabase:
         self._requete("POST", "parametres", {"on_conflict": "cle"}, corps=corps,
                       entetes={"Prefer": "resolution=merge-duplicates,return=minimal"})
 
+    # --- suivi des lots (une ligne par lot) ----------------------------------
+    def lire_lots(self) -> pd.DataFrame:
+        lignes = self._tout_lire("lots_suivi", {"select": ",".join(COLONNES_LOTS), "order": "lot.asc"})
+        return _lots_propres(pd.DataFrame(lignes))
+
+    def ecrire_lots(self, lots: pd.DataFrame) -> None:
+        """Ajoute ou remplace les lots donnés (clé : nom du lot), par paquets de 500."""
+        propres = _lots_propres(lots)
+        maintenant = pd.Timestamp.now(tz="UTC").isoformat()
+        corps = []
+        for ligne in propres.to_dict("records"):
+            enreg = {}
+            for k, v in ligne.items():
+                if k in DATES_LOTS:
+                    enreg[k] = None if pd.isna(v) else pd.Timestamp(v).date().isoformat()
+                else:
+                    enreg[k] = _valeur_json(v)
+            enreg["modifie_le"] = maintenant
+            corps.append(enreg)
+        for i in range(0, len(corps), 500):
+            self._requete("POST", "lots_suivi", {"on_conflict": "lot"}, corps=corps[i:i + 500],
+                          entetes={"Prefer": "resolution=merge-duplicates,return=minimal"})
+
     # --- clients spécifiques ------------------------------------------------
     def lire_clients(self) -> dict:
         """{SIREN: nom} des clients spécifiques enregistrés."""
@@ -1057,6 +1109,70 @@ def transferer_depuis(source) -> dict:
             resume["clients"] = len(clients)
     _cache.clear()
     return resume
+
+
+def suivi_lots_disponible() -> bool:
+    """Vrai si le stockage actif garde la table des lots (Supabase ou local)."""
+    return hasattr(_stockage, "lire_lots")
+
+
+def lire_lots_suivi(forcer: bool = False) -> pd.DataFrame:
+    """Table des lots enregistrée (une ligne par lot), mise en cache quelques minutes."""
+    if not suivi_lots_disponible():
+        return _lots_propres(pd.DataFrame())
+    if forcer or "lots" not in _cache or time.time() - _cache["lots"][0] > DUREE_CACHE:
+        _cache["lots"] = (time.time(), _stockage.lire_lots())
+    return _cache["lots"][1].copy()
+
+
+def archiver_lots(lots_export: pd.DataFrame, date_export) -> int:
+    """
+    Met à jour la table des lots avec ceux d'un export (regles.resume_lots).
+    - Lot nouveau : enregistré avec ses dates. S'il est déjà « Lot traité », sa date de
+      traitement n'est connue que s'il a été créé après le dernier export déjà archivé
+      (il a alors été traité depuis) : traite_le = date de cet export.
+    - Lot connu, export plus récent que le dernier vu : dates et étape mises à jour ; s'il
+      passe à « Lot traité », traite_le = date de cet export.
+    - Lot connu, export plus ancien : seules les dates encore vides sont complétées.
+    Renvoie le nombre de lots ajoutés ou modifiés.
+    """
+    if not suivi_lots_disponible() or lots_export.empty:
+        return 0
+    jour = pd.Timestamp(date_export)
+    existants = lire_lots_suivi(forcer=True).set_index("lot")
+    dernier_suivi = existants["dernier_export"].max() if len(existants) else pd.NaT
+    dates = ["date_creation", "date_envoi", "date_retour", "date_termine"]
+    a_ecrire = []
+    for l in lots_export.to_dict("records"):
+        nouveau = {k: l[k] for k in ("lot", "fiche", "etape", "nb_ops", "nb_ops_audit")}
+        nouveau.update({d: l[d] for d in dates})
+        if l["lot"] not in existants.index:
+            cree_depuis = pd.notna(dernier_suivi) and pd.notna(l["date_creation"]) \
+                and pd.Timestamp(l["date_creation"]) > dernier_suivi
+            nouveau.update(traite_le=jour if (l["traite"] and cree_depuis) else pd.NaT,
+                           premier_export=jour, dernier_export=jour)
+            a_ecrire.append(nouveau)
+            continue
+        ancien = existants.loc[l["lot"]].to_dict()
+        if jour >= ancien["dernier_export"]:
+            deja_traite = "lot traité" in str(ancien["etape"]).lower()
+            traite_le = ancien["traite_le"]
+            if pd.isna(traite_le) and l["traite"] and not deja_traite:
+                traite_le = jour
+            for d in dates:   # une date vide dans l'export ne fait pas perdre la date connue
+                if pd.isna(nouveau[d]):
+                    nouveau[d] = ancien[d]
+            nouveau.update(traite_le=traite_le, premier_export=ancien["premier_export"], dernier_export=jour)
+        else:
+            nouveau = {**ancien, "lot": l["lot"], "premier_export": min(ancien["premier_export"], jour)}
+            for d in dates:
+                if pd.isna(nouveau[d]):
+                    nouveau[d] = l[d]
+        a_ecrire.append(nouveau)
+    if a_ecrire:
+        _stockage.ecrire_lots(pd.DataFrame(a_ecrire))
+    _cache.pop("lots", None)
+    return len(a_ecrire)
 
 
 def clients_enregistres() -> dict | None:

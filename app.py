@@ -729,7 +729,8 @@ with onglet_creation:
 # ============================================================================
 
 @st.dialog("Archiver les résultats du jour", width="large")
-def confirmer_archive(archive: dict, planning_archive: dict | None = None):
+def confirmer_archive(archive: dict, planning_archive: dict | None = None,
+                      lots_archive: pd.DataFrame | None = None):
     s = archive["synthese"]
     ou = {"supabase": "dans la **base Supabase**", "google": "dans le **Google Sheet d'archive**"}.get(
         stockage.mode_stockage(), "**temporairement** (aucune base configurée)")
@@ -784,6 +785,11 @@ def confirmer_archive(archive: dict, planning_archive: dict | None = None):
                     suite_planning = " (avec les chiffres du planning)"
                 except Exception as e:
                     suite_planning = f" — ⚠️ chiffres du planning non archivés ({e})"
+            if lots_archive is not None and stockage.suivi_lots_disponible():   # suivi lot par lot
+                try:
+                    stockage.archiver_lots(lots_archive, s["date_export"])
+                except Exception as e:
+                    suite_planning += f" — ⚠️ suivi des lots non mis à jour ({e})"
             st.session_state["message_archive"] = (
                 f"Résultats du {date_fr(s['date_export'])} archivés ✅{suite_planning}"
                 + (f" — {avertissement}" if avertissement else ""))
@@ -842,7 +848,7 @@ with zone_haut:
                         planning_jour = planning_du_jour(df, cle_fichier, date_export, res)[1]
                     except Exception:
                         planning_jour = None   # le planning ne doit jamais empêcher d'archiver
-                confirmer_archive(archive_jour, planning_jour)
+                confirmer_archive(archive_jour, planning_jour, regles.resume_lots(df))
     if "message_archive" in st.session_state:
         st.success(st.session_state.pop("message_archive"))
 
@@ -1129,7 +1135,7 @@ with onglet_planning:
                        "traitement": "Lots à traiter"}
         for i, (cle, *_reste) in enumerate(planning.ACTIVITES):
             t = charge[cle]
-            au_planning = t[t["au_planning"]]
+            au_planning = t.loc[t["au_planning"].astype(bool)]   # masque booléen (sûr même vide)
             cartes[i].metric(noms_courts[cle], fr(len(au_planning)), border=True,
                              help=f"Lots au planning de la semaine. Délai : {delais[cle]} semaines.")
             cartes[i].caption(f"au planning, sur **{fr(len(t))}** lots · {fr(au_planning['nb_ops'].sum())} "
@@ -1593,16 +1599,42 @@ with onglet_historique:
                    "Configurez le Google Sheet (README.md) ou téléchargez l'archive après chaque archivage.")
 
     # ---------------- Activité par période : lots créés, envoyés, reçus, traités ----------------
+    # Lu dans la base (table des lots mise à jour à chaque archivage) : aucun export à charger.
     st.markdown("#### Activité par période")
-    if df is None:
-        st.info("Chargez un export (panneau de gauche) pour voir les lots créés, envoyés, reçus et traités "
-                "par année, mois ou semaine.")
-    else:
+    try:
+        lots_suivi = stockage.lire_lots_suivi()
+    except Exception as e:
+        lots_suivi = None
+        st.error(f"Le suivi des lots n'a pas pu être lu dans la base : {e}")
+    if lots_suivi is not None and not stockage.suivi_lots_disponible():
+        st.info("Le suivi des lots n'est disponible qu'avec la base Supabase (voir README.md).")
+    elif lots_suivi is not None:
+        # Export chargé plus récent que le suivi : proposer de mettre la base à jour
+        dernier_suivi = lots_suivi["dernier_export"].max() if len(lots_suivi) else pd.NaT
+        if df is not None and (pd.isna(dernier_suivi) or pd.Timestamp(date_export) > dernier_suivi):
+            texte = ("La base ne contient encore aucun lot." if lots_suivi.empty else
+                     f"Le suivi des lots s'arrête à l'export du {date_fr(dernier_suivi.date())}.")
+            g_m, d_m = st.columns([3, 2], vertical_alignment="center")
+            g_m.info(f"{texte} L'export du {date_fr(date_export)} est chargé : enregistrez ses lots pour mettre "
+                     "le graphique à jour (c'est aussi fait automatiquement à chaque archivage).")
+            if d_m.button(f"📥 Enregistrer les lots de l'export du {date_fr(date_export)}", key="maj_suivi_lots",
+                          width="stretch"):
+                try:
+                    with st.spinner("Enregistrement des lots…"):
+                        n = stockage.archiver_lots(regles.resume_lots(df), date_export)
+                    st.session_state["message_archive"] = f"Suivi des lots mis à jour : {fr(n)} lot(s) enregistré(s) ✅"
+                    st.rerun()
+                except Exception as e:
+                    st.error(f"Les lots n'ont pas pu être enregistrés : {e}")
+    if lots_suivi is not None and stockage.suivi_lots_disponible() and lots_suivi.empty:
+        st.caption("Le graphique apparaîtra dès que les lots d'un export auront été enregistrés "
+                   "(bouton ci-dessus ou archivage d'un export).")
+    elif lots_suivi is not None and stockage.suivi_lots_disponible():
         c1, c2, c3 = st.columns([1.4, 1, 1], vertical_alignment="bottom")
         granularite = c1.radio("Regrouper par", list(regles.GRANULARITES),
                                format_func=regles.GRANULARITES.get, index=1, horizontal=True,
                                key="granularite_activite")
-        d0_def, d1_def = regles.bornes_activite(df, granularite, date_export)
+        d0_def, d1_def = regles.bornes_activite(lots_suivi, granularite, date.today())
         # Dates proposées selon le regroupement choisi (modifiables)
         debut_a = c2.date_input("Du", value=d0_def, format="DD/MM/YYYY", key=f"debut_activite_{granularite}")
         fin_a = c3.date_input("Au (inclus)", value=d1_def, format="DD/MM/YYYY", key=f"fin_activite_{granularite}")
@@ -1611,7 +1643,7 @@ with onglet_historique:
         elif debut_a > fin_a:
             st.error("La date de début doit être avant la date de fin.")
         else:
-            act = regles.activite_par_periode(df, granularite, debut_a, fin_a)
+            act = regles.activite_par_periode(lots_suivi, granularite, debut_a, fin_a)
             couleurs_act = {"creation": COULEURS["apres"], "envoi": COULEURS["objectif"],
                             "retour": "#2E7D32", "traitement": "#0E7490"}
             fig = go.Figure()
@@ -1641,15 +1673,19 @@ with onglet_historique:
 
             totaux_act = {cle: int(act[f"lots_{cle}"].sum()) for cle, *_ in regles.INDICATEURS_ACTIVITE}
             st.caption(
-                f"Du {debut_a:%d/%m/%Y} au {fin_a:%d/%m/%Y} (hors {AUDIT}) : "
+                f"{fr(len(lots_suivi))} lots enregistrés dans la base. Du {debut_a:%d/%m/%Y} au {fin_a:%d/%m/%Y} "
+                f"(hors {AUDIT}) : "
                 + " · ".join(f"**{fr(totaux_act[cle])}** {nom.lower()}"
                              for cle, _c, nom, _s in regles.INDICATEURS_ACTIVITE)
                 + ". Un lot est compté dans la période de sa date : "
                 + ", ".join(f"{nom.lower()} = {source}" for _k, _c, nom, source in regles.INDICATEURS_ACTIVITE)
                 + ".")
-            if df["date_termine"].notna().sum() == 0:
-                st.warning("ℹ️ **Lots traités** : la colonne AG « Date de passage du lot de contrôle à Terminé » "
-                           "est vide dans cet export. Les lots traités restent donc à 0.")
+            premier_suivi = lots_suivi["premier_export"].min()
+            st.caption(f"ℹ️ **Lots traités** : date de passage à Terminé (colonne AG) si elle est remplie ; sinon "
+                       "date de l'export archivé où le lot apparaît pour la première fois à l'étape « Lot traité » "
+                       "(le traitement a donc eu lieu dans la semaine qui précède). Suivi commencé avec l'export du "
+                       f"{date_fr(premier_suivi.date())} : les lots déjà traités à cette date n'ont pas de date "
+                       "de traitement.")
 
             # Tableau et export
             vue_act = pd.DataFrame({"Période": act["libelle"]})

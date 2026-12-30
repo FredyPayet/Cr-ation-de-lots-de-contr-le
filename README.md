@@ -19,6 +19,7 @@ Supabase **« FredyPayet »** (Europe, plan gratuit). Les tables sont déjà cr�
 | `archive_planning` | Planning de la semaine, une ligne par export |
 | `parametres` | Pourcentages par bureau, destinataires du mail, délais du planning… |
 | `clients_specifiques` | SIREN + nom des clients à lots réservés |
+| `lots_suivi` | Une ligne par lot : dates de création, d'envoi, de retour et de traitement (histogramme « Activité par période ») |
 
 Chaque ligne d'archive garde ses indicateurs dans une colonne JSON `donnees` : ajouter un
 indicateur ne demande aucune modification de la base. Les tables ne sont accessibles qu'avec
@@ -260,15 +261,22 @@ contrôle » et « Statut AH « Sans objet » sur le dossier ».
 
 Histogramme des **lots créés, envoyés, reçus et traités**, regroupés par **année, mois ou
 semaine** (choix « Regrouper par »), sur la plage « Du / Au » (proposée : toutes les années,
-les 12 derniers mois ou les 12 dernières semaines). Calculé directement à partir de l'export
-chargé : pas besoin d'archive.
+les 12 derniers mois ou les 12 dernières semaines). **Aucun export à charger** : le graphique
+lit la table `lots_suivi` de la base (une ligne par lot), mise à jour à chaque archivage
+d'un export. Si l'export chargé est plus récent que la base, un bouton « 📥 Enregistrer les
+lots de l'export » met le suivi à jour sans archiver.
 
 | Indicateur | Date utilisée (la plus ancienne des lignes du lot) |
 |---|---|
 | Lots créés | Date de création (W) |
 | Lots envoyés | Date d'envoi du lot de contrôle (Z) |
 | Lots reçus | Date de retour du lot de contrôle (AA) |
-| Lots traités | Date de passage du lot de contrôle à Terminé (AG) |
+| Lots traités | Date de passage du lot à Terminé (AG) ; si elle est vide, date de l'export archivé où le lot apparaît pour la première fois à l'étape « Lot traité » |
+
+Chaque export contient tout l'historique des dates W, Z et AA : dès le premier archivage, les
+lots créés, envoyés et reçus sont connus pour tout le passé. Pour les lots traités, le suivi
+commence au premier archivage : un lot déjà « Lot traité » à ce moment n'a pas de date de
+traitement (sauf colonne AG remplie).
 
 La catégorie « Rénovation globale audit » est posée au-dessus de chaque barre (violet hachuré).
 Le survol donne aussi le nombre d'opérations. « Voir le tableau » permet l'export Excel.
