@@ -129,13 +129,14 @@ def _fichiers_anciens() -> list[str]:
         ("regles.py", hasattr(regles, "lignes_audit")
          and (planning is None or any(c[2] == "statut_controle" for c in regles.COLONNES))),
         ("stockage.py", hasattr(stockage, "sans_categories") and hasattr(stockage, "archiver_planning")
-         and hasattr(stockage, "StockageSupabase")),
+         and hasattr(stockage, "StockageSupabase") and hasattr(stockage, "lire_lots_suivi")),
         ("messagerie.py", hasattr(messagerie, "fichier_outlook") and "phrase_planning" in getattr(
             getattr(messagerie, "corps_par_defaut", None), "__code__", type("", (), {"co_varnames": ()})).co_varnames),
         ("exports.py", hasattr(exports, "excel_tableau")),
         ("rapport_pdf.py", rapport_pdf is None or hasattr(rapport_pdf, "AUDIT")),
         ("planning.py", planning is None or hasattr(planning, "resume")),
         ("regles.py", depot is None or any(c[2] == "stade" for c in regles.COLONNES)),
+        ("regles.py", hasattr(regles, "resume_lots") and hasattr(regles, "activite_par_periode")),
     ]
     return [nom for nom, ok in controles if not ok]
 
